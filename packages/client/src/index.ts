@@ -6,3 +6,4 @@ export * from './common/storage';
 export { cleanDehydratedState } from './utils';
 export * from './getters';
 export * from './siwms';
+export { WalletConnectProvider } from './walletconnect-provider';
