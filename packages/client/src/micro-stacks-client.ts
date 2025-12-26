@@ -44,6 +44,7 @@ import {
 import { SignInWithStacksMessage } from './siwms';
 import { generateGaiaHubConfigSync, getFile, putFile } from 'micro-stacks/storage';
 import { defaultState, getDebugState, getNetwork, hydrate, serialize, VERSION } from './utils';
+import { WalletConnectProvider } from './walletconnect-provider';
 import { MicroStacksErrors } from './common/errors';
 
 export class MicroStacksClient {
@@ -55,6 +56,7 @@ export class MicroStacksClient {
   >;
   debug?: DebugOptions;
   fetcher: (input: RequestInfo, init?: RequestInit) => Promise<Response>;
+  private walletConnectProvider?: WalletConnectProvider;
 
   constructor(initConfig: ClientConfig = {}) {
     const config = {
@@ -91,6 +93,22 @@ export class MicroStacksClient {
     this.config = config;
     this.storage = config.storage;
     this.fetcher = config.fetcher || fetchPrivate;
+
+    // Initialize WalletConnect if configured
+    if (config.walletConnect) {
+      this.walletConnectProvider = new WalletConnectProvider({
+        projectId: config.walletConnect.projectId,
+        appName: config.appName || 'Stacks App',
+        appDescription: config.appName,
+        appUrl: typeof window !== 'undefined' ? window.location.origin : '',
+        appIconUrl: config.appIconUrl,
+        chains: config.walletConnect.chains,
+        methods: config.walletConnect.methods,
+        events: config.walletConnect.events,
+        onDisplayUri: config.walletConnect.onDisplayUri,
+      });
+      void this.walletConnectProvider.initialize();
+    }
   }
 
   getState = () => this.store.getState();
@@ -344,6 +362,39 @@ export class MicroStacksClient {
   authenticate = async (params?: {
     onFinish?: (session: Omit<StacksSessionState, 'profile'>) => void;
     onCancel?: (error?: Error) => void;
+    preferredMethod?: 'extension' | 'walletconnect' | 'auto';
+  }) => {
+    const method = params?.preferredMethod ?? 'auto';
+
+    // Auto-detect: try extension first, fallback to WalletConnect
+    if (method === 'auto' || method === 'extension') {
+      const hasExtension = !!this.getStacksProvider();
+      if (hasExtension) {
+        return this.authenticateWithExtension(params);
+      }
+      // If auto and no extension, try WalletConnect
+      if (method === 'auto' && this.walletConnectProvider) {
+        return this.authenticateWithWalletConnect(params);
+      }
+    }
+
+    // Use WalletConnect explicitly
+    if (method === 'walletconnect') {
+      if (!this.walletConnectProvider) {
+        throw new Error(
+          makeMicroStacksMsg('WalletConnect not configured. Add walletConnect config to client.')
+        );
+      }
+      return this.authenticateWithWalletConnect(params);
+    }
+
+    // Fallback to extension method
+    return this.authenticateWithExtension(params);
+  };
+
+  private authenticateWithExtension = async (params?: {
+    onFinish?: (session: Omit<StacksSessionState, 'profile'>) => void;
+    onCancel?: (error?: Error) => void;
   }) => {
     if (!this.handleNoStacksProviderFound()) return;
 
@@ -405,11 +456,94 @@ export class MicroStacksClient {
     );
   };
 
+  private authenticateWithWalletConnect = async (params?: {
+    onFinish?: (session: Omit<StacksSessionState, 'profile'>) => void;
+    onCancel?: (error?: Error) => void;
+  }) => {
+    if (!this.walletConnectProvider) {
+      throw new Error(makeMicroStacksMsg('WalletConnect provider not initialized'));
+    }
+
+    const appDetails = this.selectAppDetails(this.getState());
+    invariantWithMessage(appDetails, MicroStacksErrors.AppDetailsNotDefined);
+
+    const accounts = this.selectAccounts(this.getState());
+    const network = this.selectNetwork(this.getState());
+
+    this.setIsRequestPending(StatusKeys.Authentication);
+
+    try {
+      // Determine chain ID based on network
+      const chainId = network.chainId === ChainID.Mainnet ? 'stacks:1' : 'stacks:2147483648';
+
+      // Connect via WalletConnect
+      const session = await this.walletConnectProvider.connect(chainId);
+
+      // Parse session and update state
+      const [version, bytes] = c32addressDecode(session.addresses.mainnet);
+      const address: [number, string] = [version, bytesToHex(bytes)];
+
+      const hasAccount = accounts.find(account => account.address[1] === address[1]);
+
+      if (!hasAccount) {
+        this.setState(state => ({
+          ...state,
+          accounts: state.accounts.concat({
+            address,
+            appPrivateKey: undefined, // WalletConnect doesn't provide appPrivateKey
+            decentralizedID: session.decentralizedID,
+            profile_url: session.profile_url,
+          }),
+          currentAccountIndex: state.accounts.length,
+        }));
+      } else {
+        this.setState(s => ({
+          ...s,
+          currentAccountIndex: accounts.findIndex(account => account.address[1] === address[1]),
+        }));
+      }
+
+      params?.onFinish?.(session);
+      this.onAuthentication?.(session);
+      await this.persist();
+      this.setIsIdle(StatusKeys.Authentication);
+    } catch (error) {
+      this.setIsIdle(StatusKeys.Authentication);
+      params?.onCancel?.(error as Error);
+      throw error;
+    }
+  };
+
   signOut = async (onSignOut?: (() => void) | (() => Promise<void>)) => {
+    // Disconnect WalletConnect if active
+    if (this.walletConnectProvider?.isConnected()) {
+      await this.walletConnectProvider.disconnect();
+    }
     this.store?.persist?.clearStorage?.();
     this.onSignOut?.();
     this.resetState();
     return onSignOut?.();
+  };
+
+  /**
+   * Check if WalletConnect is configured and available
+   */
+  hasWalletConnect = (): boolean => {
+    return !!this.walletConnectProvider;
+  };
+
+  /**
+   * Check if WalletConnect is currently connected
+   */
+  isWalletConnectConnected = (): boolean => {
+    return this.walletConnectProvider?.isConnected() ?? false;
+  };
+
+  /**
+   * Get WalletConnect session information
+   */
+  getWalletConnectSession = () => {
+    return this.walletConnectProvider?.getSession();
   };
 
   /** ------------------------------------------------------------------------------------------------------------------

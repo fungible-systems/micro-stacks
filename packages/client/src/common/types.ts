@@ -55,6 +55,38 @@ export interface DebugOptions {
   disableAppPrivateKey?: boolean;
 }
 
+export interface WalletConnectConfig {
+  /**
+   * projectId
+   * WalletConnect Cloud project ID from cloud.walletconnect.com
+   */
+  projectId: string;
+  /**
+   * chains
+   * Optional array of CAIP-2 chain IDs to support
+   * Defaults to ['stacks:1', 'stacks:2147483648'] (mainnet and testnet)
+   */
+  chains?: string[];
+  /**
+   * methods
+   * Optional array of RPC methods to support
+   * Defaults to ['stacks_signTransaction', 'stacks_signMessage', 'stacks_signStructuredData', 'stacks_getAccounts']
+   */
+  methods?: string[];
+  /**
+   * events
+   * Optional array of events to listen for
+   * Defaults to ['accountsChanged', 'chainChanged']
+   */
+  events?: string[];
+  /**
+   * onDisplayUri
+   * Callback function that receives the WalletConnect URI for QR code display
+   * @param uri - WalletConnect connection URI
+   */
+  onDisplayUri?: (uri: string) => void;
+}
+
 export interface ClientConfig {
   /**
    * appName
@@ -115,6 +147,12 @@ export interface ClientConfig {
    * instance of `StacksProvider` (user needs to install a wallet)
    */
   onNoWalletFound?: () => void | Promise<void>;
+  /**
+   * walletConnect
+   * WalletConnect configuration for mobile wallet support
+   * Enables connection to mobile wallets like Xverse via WalletConnect protocol
+   */
+  walletConnect?: WalletConnectConfig;
   fetcher?: (input: RequestInfo, init?: RequestInit) => Promise<Response>;
 }
 
